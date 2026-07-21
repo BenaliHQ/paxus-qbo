@@ -1,0 +1,19 @@
+{
+  "name": "paxus-qbo",
+  "version": "1.0.0",
+  "description": "Paxus QuickBooks Online CLI \u2014 reads, reports, and gated journal-entry drafts via the Intuit API. Built by Benali.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "intuit-oauth": "^4.2.3",
+    "node-quickbooks": "^2.0.50"
+  }
+}

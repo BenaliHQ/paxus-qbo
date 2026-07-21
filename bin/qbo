@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# qbo — global CLI wrapper for QuickBooks Online tooling.
+# Symlink target: /opt/homebrew/bin/qbo (or anywhere on PATH).
+
+set -euo pipefail
+
+# Resolve the real repo dir even when invoked via symlink.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  TARGET="$(readlink "$SOURCE")"
+  if [[ "$TARGET" = /* ]]; then SOURCE="$TARGET"; else SOURCE="$(dirname "$SOURCE")/$TARGET"; fi
+done
+REPO="$(cd "$(dirname "$SOURCE")/.." && pwd)"
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  auth)
+    # Interactive (re)authentication flow.
+    echo "Step 1: open this URL in a browser, authorize, then copy the redirected URL:"
+    echo
+    node "$REPO/auth-poc.js" url
+    echo
+    read -r -p "Paste the full callback URL (https://<your-redirect-domain>/qbo-callback?code=...): " CALLBACK
+    node "$REPO/auth-poc.js" exchange "$CALLBACK"
+    ;;
+  je)
+    exec node "$REPO/je.js" "$@"
+    ;;
+  *)
+    exec node "$REPO/qbo.js" "$cmd" "$@"
+    ;;
+esac

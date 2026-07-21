@@ -1,0 +1,24 @@
+# Secrets — NEVER commit
+.env
+.env.local
+.env.*.local
+tokens.json
+tokens-*.json
+tokens.history.jsonl
+tokens-*.history.jsonl
+tokens.lock
+tokens-*.lock
+*.tmp
+
+# Per-client data
+clients/
+drafts/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# OS
+.DS_Store
+.idea/
+.vscode/
