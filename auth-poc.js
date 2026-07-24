@@ -2,11 +2,22 @@ require('dotenv').config({ path: require('path').resolve(__dirname, '.env') });
 
 const { URL, URLSearchParams } = require('url');
 const tokenStore = require('./tokens');
+const { parseCliArgs } = require('./cli-common');
 
 const REDIRECT_URI = process.env.QBO_REDIRECT_URI;
-const ENV = 'production';
-const CLIENT_ID = process.env.QBO_CLIENT_ID;
-const CLIENT_SECRET = process.env.QBO_CLIENT_SECRET;
+let parsedArgs;
+try {
+  parsedArgs = parseCliArgs(process.argv.slice(2));
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
+const { client, args } = parsedArgs;
+const ENV = parsedArgs.sandbox ? 'sandbox' : 'production';
+const CLIENT_ID = parsedArgs.sandbox ? process.env.QBO_SANDBOX_CLIENT_ID : process.env.QBO_CLIENT_ID;
+const CLIENT_SECRET = parsedArgs.sandbox
+  ? process.env.QBO_SANDBOX_CLIENT_SECRET
+  : process.env.QBO_CLIENT_SECRET;
 
 if (!CLIENT_ID || !CLIENT_SECRET || !REDIRECT_URI) {
   console.error('Missing required env vars. Set QBO_CLIENT_ID, QBO_CLIENT_SECRET, QBO_REDIRECT_URI in .env');
@@ -15,7 +26,7 @@ if (!CLIENT_ID || !CLIENT_SECRET || !REDIRECT_URI) {
 const SCOPE = 'com.intuit.quickbooks.accounting';
 const STATE = 'qbo-poc';
 
-const mode = process.argv[2];
+const mode = args[0];
 
 if (mode === 'url') {
   const params = new URLSearchParams({
@@ -30,7 +41,7 @@ if (mode === 'url') {
   console.log(authUri);
   console.log('');
 } else if (mode === 'exchange') {
-  const callbackUrl = process.argv[3];
+  const callbackUrl = args[1];
   if (!callbackUrl) {
     console.error('Usage: node auth-poc.js exchange "<full callback URL with ?code=...>"');
     process.exit(1);
@@ -52,8 +63,8 @@ if (mode === 'url') {
     code, redirectUri: REDIRECT_URI, realmId,
   })
     .then(tokenData => {
-      tokenStore.recordInitialAuth(ENV, tokenData);
-      const tokenPath = tokenStore.pathsFor(false).tokens;
+      tokenStore.recordInitialAuth(ENV, tokenData, client);
+      const tokenPath = tokenStore.pathsFor(parsedArgs.sandbox, client).tokens;
       console.log('\n=== SUCCESS ===');
       console.log(`Realm ID: ${realmId}`);
       console.log(`Saved to: ${tokenPath}\n`);

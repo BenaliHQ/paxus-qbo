@@ -6,12 +6,17 @@ const { URLSearchParams } = require('url');
 const LOCK_TIMEOUT_MS = 30000;
 const STALE_LOCK_MS = 60000;
 const HISTORY_LIMIT = 10;
+const { validateClientSlug } = require('./cli-common');
 
-function pathsFor(isSandbox) {
+function pathsFor(isSandbox, clientSlug) {
   const suffix = isSandbox ? '-sandbox' : '';
   // QBO_STATE_DIR lets the operator point token state at a RAM disk so nothing
   // touches the SSD. Falls back to the repo dir if unset.
-  const baseDir = process.env.QBO_STATE_DIR || __dirname;
+  let baseDir = process.env.QBO_STATE_DIR || __dirname;
+  if (clientSlug !== null && clientSlug !== undefined) {
+    validateClientSlug(clientSlug);
+    baseDir = path.join(baseDir, 'clients', clientSlug);
+  }
   if (!fs.existsSync(baseDir)) fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
   return {
     tokens: path.join(baseDir, `tokens${suffix}.json`),
@@ -20,8 +25,11 @@ function pathsFor(isSandbox) {
   };
 }
 
-function load(p) {
+function load(p, client) {
   if (!fs.existsSync(p.tokens)) {
+    if (client) {
+      throw new Error(`No connection for client "${client}". Run: qbo auth --client ${client}`);
+    }
     throw new Error(`No ${path.basename(p.tokens)} found. Re-auth: node auth-poc.js url`);
   }
   return JSON.parse(fs.readFileSync(p.tokens, 'utf8'));
@@ -169,11 +177,11 @@ async function doRefresh(tokens, env, clientId, clientSecret) {
   };
 }
 
-async function ensureFresh({ env, clientId, clientSecret }) {
-  const p = pathsFor(env === 'sandbox');
+async function ensureFresh({ env, clientId, clientSecret, client }) {
+  const p = pathsFor(env === 'sandbox', client);
 
   return withLock(p.lock, async () => {
-    const tokens = load(p);
+    const tokens = load(p, client);
     const created = new Date(tokens.created_at).getTime();
     const expiresAt = created + tokens.expires_in * 1000;
 
@@ -203,16 +211,27 @@ async function ensureFresh({ env, clientId, clientSecret }) {
       }
       throw new Error(
         'Token refresh failed and no history fallback worked.\n' +
-        'Re-auth: cd ' + __dirname + ' && node auth-poc.js url\n' +
+        (client
+          ? `Re-auth: qbo auth --client ${client}\n`
+          : 'Re-auth: cd ' + __dirname + ' && node auth-poc.js url\n') +
         'Original error: ' + (err.message || err)
       );
     }
   });
 }
 
-function authStatus(env) {
-  const p = pathsFor(env === 'sandbox');
-  if (!fs.existsSync(p.tokens)) return { ok: false, reason: 'no tokens.json — run: node auth-poc.js url' };
+function authStatus(env, client) {
+  const p = pathsFor(env === 'sandbox', client);
+  if (!fs.existsSync(p.tokens)) {
+    if (client) {
+      return {
+        ok: false,
+        client,
+        reason: `No connection for client "${client}". Run: qbo auth --client ${client}`,
+      };
+    }
+    return { ok: false, reason: 'no tokens.json — run: node auth-poc.js url' };
+  }
   const t = JSON.parse(fs.readFileSync(p.tokens, 'utf8'));
   const created = new Date(t.created_at).getTime();
   const accessExpiresAt = created + t.expires_in * 1000;
@@ -222,6 +241,7 @@ function authStatus(env) {
     : 0;
   return {
     ok: true,
+    ...(client ? { client } : {}),
     env,
     realm_id: t.realm_id,
     created_at: t.created_at,
@@ -231,8 +251,8 @@ function authStatus(env) {
   };
 }
 
-function recordInitialAuth(env, tokens) {
-  const p = pathsFor(env === 'sandbox');
+function recordInitialAuth(env, tokens, client) {
+  const p = pathsFor(env === 'sandbox', client);
   saveAtomic(p, tokens);
   appendHistory(p, tokens);
 }
