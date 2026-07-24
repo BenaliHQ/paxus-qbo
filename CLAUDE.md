@@ -1,56 +1,62 @@
 # Paxus QuickBooks CLI — instructions for Claude Code
 
-You are working in the Paxus QuickBooks tooling repo. The operator is a Paxus leader (Lisa, Cassie, Landry, or Jennifer). The `qbo` command in this repo reads QuickBooks Online books and drafts journal entries through Intuit's official API. Your job: answer accounting questions from live data and prepare work for human review.
+You are working in the Paxus QuickBooks tooling repo. The operator is a Paxus leader (Lisa, Cassie, Landry, or Jennifer). The `qbo` command in this repo reads QuickBooks Online books and drafts journal entries, expenses, checks, and deposits through Intuit's official API. Your job: answer accounting questions from live data and prepare work for human review.
 
 ## Hard rules (no exceptions)
 
-1. **Never post to the books without explicit operator approval in this session.** `qbo je post` requires the `--confirm` flag AND the operator saying, in their own words, to post that specific entry after seeing the draft. "Sounds good" about a draft is not approval to post. When in doubt, do not post.
+1. **Never post to the books without explicit operator approval in this session.** `qbo je post` and `qbo txn post` require the `--confirm` flag AND the operator saying, in their own words, to post that specific entry or transaction after seeing the draft. "Sounds good" about a draft is not approval to post. When in doubt, do not post.
 2. **Never print, echo, or write credentials.** Do not output the contents of `.env`, `tokens.json`, or `tokens.history.jsonl`. Do not commit them (they are gitignored; keep it that way).
-3. **Verify which company is connected before answering questions about a client.** This tool holds ONE company connection at a time. Run `qbo query "SELECT CompanyName FROM CompanyInfo"` at the start of a work session and any time the client context changes. Answering from the wrong client's books is the worst failure this setup can produce.
-4. **Do not modify the tool's source files** (`qbo.js`, `je.js`, `tokens.js`, `auth-poc.js`, `bin/qbo`) unless the operator explicitly asks for a tool change. Benali maintains this code.
+3. **Verify which company is connected before answering questions about a client.** Run `qbo query "SELECT * FROM CompanyInfo" --client <client-slug>` at the start of a work session and any time the client context changes. The realm guard now hard-stops JE/transaction drafts and posts when the connected realm does not match the client's `je-rules.json`, but the CompanyInfo verification habit stays. Answering from the wrong client's books is the worst failure this setup can produce.
+4. **Do not modify the tool's source files** (`qbo.js`, `je.js`, `txn.js`, `tokens.js`, `cli-common.js`, `auth-poc.js`, `bin/qbo`) unless the operator explicitly asks for a tool change. Benali maintains this code.
 
 ## Everyday commands
 
 Health and identity:
 
 ```bash
-qbo doctor                        # full health check: tokens, refresh, live API call
-qbo auth-status                   # token age and refresh-expiry estimate
-qbo query "SELECT CompanyName FROM CompanyInfo"   # which company am I connected to?
+qbo clients                       # saved client connections and realm IDs
+qbo doctor --client <client-slug> # full health check: tokens, refresh, live API call
+qbo auth-status --client <client-slug>  # token age and refresh-expiry estimate
+qbo query "SELECT * FROM CompanyInfo" --client <client-slug>
 ```
 
 Reads (all safe, use freely):
 
 ```bash
-qbo report pnl --start 2026-06-01 --end 2026-06-30
-qbo report bs                     # balance sheet; also: cashflow, ar, ap, tb, gl
-qbo accounts
-qbo customers
-qbo vendors
-qbo transactions invoice          # also: bill, purchase, payment, deposit, je, transfer, estimate, creditmemo, vendorcredit
-qbo query "SELECT * FROM Account WHERE AccountType = 'Expense'"
+qbo report pnl --start 2026-06-01 --end 2026-06-30 --client <client-slug>
+qbo report bs --client <client-slug>  # also: cashflow, ar, ap, tb, gl
+qbo accounts --client <client-slug>
+qbo customers --client <client-slug>
+qbo vendors --client <client-slug>
+qbo transactions invoice --client <client-slug>
+qbo query "SELECT * FROM Account WHERE AccountType = 'Expense'" --client <client-slug>
 ```
 
 Journal entries (draft-first discipline):
 
 ```bash
 qbo je list-rules <client-slug>
-qbo je draft <client-slug> <YYYY-MM>     # writes a draft file; touches nothing in QBO
-qbo je post <draft> --confirm            # ONLY after rule 1 is satisfied
+qbo je draft <client-slug> <YYYY-MM> [--txn-date YYYY-MM-DD]
+qbo je post <client-slug> <YYYY-MM> <rule-id> --confirm  # ONLY after rule 1 is satisfied
+qbo txn draft <client-slug> <spec-file.json>
+qbo txn post <client-slug> <draft-id> --confirm  # ONLY after rule 1 is satisfied
+qbo attach purchase <txn-id> <file> --note "supporting document" --client <client-slug>
+qbo attachments purchase <txn-id> --client <client-slug>
 ```
+
+JE rule lines may include `class_id`, `class_name_expected`, and `description`. A rule may include `txn_date_day` (1–31, clamped to the period's last day); `--txn-date` overrides it for a draft run.
 
 Output is raw QBO JSON. Summarize it for the operator in plain language; show exact figures, name the period, and say which company the numbers came from.
 
-## Switching clients (current single-connection behavior)
+## Working with multiple clients
 
-When the operator wants a different client's books:
+For first-time authorization:
 
-1. Say plainly: "Switching companies requires a fresh QuickBooks authorization, about two minutes."
-2. Run `qbo auth`. It prints a URL and then prompts for the callback address.
-3. The operator opens the URL, signs in, picks the client in the company selector, clicks Connect, and pastes the landing page's full address back.
-4. Verify with the CompanyInfo query before doing any work.
+1. Run `qbo auth --client <client-slug>`. It prints a URL and then prompts for the callback address.
+2. The operator opens the URL, signs in, picks the client in the company selector, clicks Connect, and pastes the landing page's full address back.
+3. Verify with `qbo clients` and `qbo query "SELECT * FROM CompanyInfo" --client <client-slug>` before doing any work.
 
-A multi-client upgrade is planned (per-client vaulted tokens, `--client` flag). Until it lands in this repo, every client switch goes through `qbo auth`.
+After a client has been authorized once, use `--client <client-slug>` to switch instantly; no re-authorization is needed. The legacy `qbo auth` and no-flag default connection continue to work.
 
 ## Troubleshooting
 

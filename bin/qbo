@@ -20,13 +20,16 @@ case "$cmd" in
     # Interactive (re)authentication flow.
     echo "Step 1: open this URL in a browser, authorize, then copy the redirected URL:"
     echo
-    node "$REPO/auth-poc.js" url
+    node "$REPO/auth-poc.js" url "$@"
     echo
     read -r -p "Paste the full callback URL (https://<your-redirect-domain>/qbo-callback?code=...): " CALLBACK
-    node "$REPO/auth-poc.js" exchange "$CALLBACK"
+    node "$REPO/auth-poc.js" exchange "$CALLBACK" "$@"
     ;;
   je)
     exec node "$REPO/je.js" "$@"
+    ;;
+  txn)
+    exec node "$REPO/txn.js" "$@"
     ;;
   *)
     exec node "$REPO/qbo.js" "$cmd" "$@"

@@ -64,20 +64,87 @@ qbo doctor
 
 If that reports healthy, you are done. Open Claude Code in this folder and start asking questions.
 
-## Switching to a different client
+## Working with multiple clients
 
-Today the tool holds one company connection at a time. To work on a different client, run `qbo auth` again and pick the other company (about two minutes). A multi-client upgrade is planned that removes this step; after it lands, you will authorize each client once and switch instantly.
-
-Before trusting any numbers, you (or Claude) can always confirm which company is connected:
+Authorize each client once using a short slug that is easy to recognize:
 
 ```bash
-qbo query "SELECT CompanyName FROM CompanyInfo"
+qbo auth --client elm-street
 ```
+
+After that, add `--client elm-street` to any command to use that company's saved connection:
+
+```bash
+qbo report pnl --start 2026-07-01 --end 2026-07-31 --client elm-street
+qbo query "SELECT * FROM CompanyInfo" --client elm-street
+```
+
+See all saved connections and their QuickBooks realm IDs with:
+
+```bash
+qbo clients
+```
+
+Once each client is authorized, switching clients is instant and does not require another authorization. The old single-connection flow still works exactly as before: `qbo auth` saves the default connection, and commands without `--client` use it.
+
+Before trusting any numbers, you (or Claude) should still confirm which company is connected:
+
+```bash
+qbo query "SELECT * FROM CompanyInfo" --client elm-street
+```
+
+## Creating expenses, checks, and deposits
+
+These transactions use the same draft-first safety process as journal entries. First, Claude writes a small JSON spec for you:
+
+```json
+{
+  "type": "check",
+  "txn_date": "2026-07-24",
+  "bank_account_id": "35",
+  "vendor_id": "42",
+  "doc_number": "1057",
+  "private_note": "July owner statement — management fee",
+  "lines": [
+    {
+      "amount": 1250.00,
+      "account_id": "54",
+      "class_id": "5000000000000137001",
+      "description": "Mgmt fee — 12 Elm",
+      "customer_id": "88"
+    }
+  ]
+}
+```
+
+Then draft it against the live chart of accounts, classes, vendors, and customers:
+
+```bash
+qbo txn draft elm-street owner-statement.json
+```
+
+The command writes a readable preview and a QuickBooks payload, but changes nothing in QuickBooks. Review the preview first. Posting requires both your explicit approval and the `--confirm` flag:
+
+```bash
+qbo txn post elm-street 2026-07-24-check-001 --confirm
+```
+
+Use `"type": "expense"` for a cash or credit-card expense and `"type": "deposit"` for a deposit.
+
+## Attaching documents
+
+Attach receipts, statements, and other supporting files directly to an existing QuickBooks transaction:
+
+```bash
+qbo attach purchase 145 ~/Desktop/owner-statement.pdf --note "July owner statement"
+```
+
+Use `qbo attachments purchase 145` to list the documents already attached to that transaction. Add `--client <slug>` when using a saved client connection.
 
 ## The safety rules, in plain terms
 
 - **Reading is unrestricted.** Reports, transactions, balances: ask freely.
-- **Journal entries are draft-first.** Claude writes a draft file you can read. Nothing touches the books.
+- **Journal entries, expenses, checks, and deposits are draft-first.** Claude writes a draft file you can read. Nothing touches the books.
 - **Posting requires you.** A post only happens with the `--confirm` flag AND your explicit say-so in the moment. Claude is instructed to refuse otherwise.
 - **Credentials stay local.** The `.env` file and token files are ignored by git and never leave your machine.
 
@@ -92,3 +159,9 @@ Run `qbo doctor` first and read what it says. Common cases:
 ## What this tool is not
 
 It is not an official Intuit product (Intuit publishes the API; Benali built this tool on top of it). It does not store your QuickBooks password anywhere; access works through tokens that you can revoke at any time from inside QuickBooks (Integrations → your connected apps → Disconnect).
+
+## What the QuickBooks API cannot do
+
+- The bank feed / "For Review" queue is invisible to the API. The tool only sees posted transactions, so it cannot count uncoded items or see bank-feed match status.
+- Bulk reclassifying an existing transaction's class or account still happens in QuickBooks' Reclassify tool. This tool now sets classes correctly when it creates a transaction.
+- Production Intuit apps require an HTTPS redirect URI. Localhost only works in the development environment; this repo already defaults to the hosted callback page.
