@@ -71,20 +71,25 @@ function periodInRange(period, range) {
 // --- Build JE payload ---
 
 function buildJEPayload(rule, period, clientConfig) {
-  const txnDate = lastDayOfPeriod(period);
+  const txnDate = rule.txn_date || lastDayOfPeriod(period);
   const memo = (rule.memo_template || rule.name)
     .replace('{period_label}', periodLabel(period))
     .replace('{period}', period);
 
-  const lines = rule.lines.map((l, idx) => ({
-    Description: rule.name,
-    Amount: l.amount,
-    DetailType: 'JournalEntryLineDetail',
-    JournalEntryLineDetail: {
+  const lines = rule.lines.map((l, idx) => {
+    const detail = {
       PostingType: l.posting,
       AccountRef: { value: String(l.account_id) }
-    }
-  }));
+    };
+    // Class support: attach ClassRef when the rule line specifies a class_id.
+    if (l.class_id) detail.ClassRef = { value: String(l.class_id) };
+    return {
+      Description: l.description || rule.name,
+      Amount: l.amount,
+      DetailType: 'JournalEntryLineDetail',
+      JournalEntryLineDetail: detail
+    };
+  });
 
   return {
     TxnDate: txnDate,
@@ -137,11 +142,11 @@ function previewMarkdown(rule, payload, period, clientConfig, issues) {
   lines.push('');
   lines.push('## Lines');
   lines.push('');
-  lines.push('| Posting | Account | Type | Amount |');
-  lines.push('|---|---|---|---:|');
+  lines.push('| Posting | Account | Class | Type | Amount |');
+  lines.push('|---|---|---|---|---:|');
   for (const l of rule.lines) {
     const r = l._resolved || {};
-    lines.push(`| ${l.posting} | [${l.account_id}] ${r.name || l.account_name_expected || '?'} | ${r.type || '?'} | ${fmt(l.amount)} |`);
+    lines.push(`| ${l.posting} | [${l.account_id}] ${r.name || l.account_name_expected || '?'} | ${l.class_name_expected || '—'} | ${r.type || '?'} | ${fmt(l.amount)} |`);
   }
   const debits = rule.lines.filter(l => l.posting === 'Debit').reduce((s, l) => s + l.amount, 0);
   const credits = rule.lines.filter(l => l.posting === 'Credit').reduce((s, l) => s + l.amount, 0);
