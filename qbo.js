@@ -199,6 +199,201 @@ async function doctor() {
   console.log('\nAll checks passed. ✓');
 }
 
+// --- Attachments ---
+
+// Extension -> MIME type. QBO validates ContentType against its own allow-list,
+// so guessing loosely here just produces a confusing 400 later.
+const MIME_BY_EXT = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff',
+  '.csv': 'text/csv',
+  '.txt': 'text/plain',
+  '.xml': 'application/xml',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+};
+
+// Alias -> the entity name QBO expects in AttachableRef.EntityRef.type
+const ATTACH_ENTITIES = {
+  'je': 'JournalEntry',
+  'journalentry': 'JournalEntry',
+  'invoice': 'Invoice',
+  'bill': 'Bill',
+  'billpayment': 'BillPayment',
+  'purchase': 'Purchase',
+  'payment': 'Payment',
+  'deposit': 'Deposit',
+  'transfer': 'Transfer',
+  'estimate': 'Estimate',
+  'creditmemo': 'CreditMemo',
+  'vendorcredit': 'VendorCredit',
+  'salesreceipt': 'SalesReceipt',
+  'customer': 'Customer',
+  'vendor': 'Vendor',
+  'employee': 'Employee',
+  'account': 'Account',
+  'item': 'Item',
+};
+
+// QBO rejects anything over 100 MB outright; fail before the upload instead.
+const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+
+function resolveAttachEntity(alias) {
+  const entity = ATTACH_ENTITIES[(alias || '').toLowerCase()];
+  if (!entity) {
+    console.error(`Unknown entity type: ${alias}`);
+    console.error(`Available: ${Object.keys(ATTACH_ENTITIES).join(', ')}`);
+    process.exit(1);
+  }
+  return entity;
+}
+
+async function attach(tokens, entityAlias, entityId, filePath, options) {
+  const entity = resolveAttachEntity(entityAlias);
+
+  if (!entityId) {
+    console.error('Missing entity id. Usage: attach <entity> <id> <file>');
+    process.exit(1);
+  }
+  if (!filePath) {
+    console.error('Missing file path. Usage: attach <entity> <id> <file>');
+    process.exit(1);
+  }
+
+  const abs = path.resolve(filePath);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    console.error(`File not found: ${abs}`);
+    process.exit(1);
+  }
+
+  const size = fs.statSync(abs).size;
+  if (size > MAX_ATTACHMENT_BYTES) {
+    console.error(`File is ${(size / 1024 / 1024).toFixed(1)} MB; QBO caps attachments at 100 MB.`);
+    process.exit(1);
+  }
+
+  const fileName = path.basename(abs);
+  const ext = path.extname(abs).toLowerCase();
+  const contentType = options['content-type'] || MIME_BY_EXT[ext];
+  if (!contentType) {
+    console.error(`Cannot infer a content type for "${ext || fileName}".`);
+    console.error(`Pass --content-type explicitly, or use one of: ${Object.keys(MIME_BY_EXT).join(', ')}`);
+    process.exit(1);
+  }
+
+  const metadata = {
+    AttachableRef: [{ EntityRef: { type: entity, value: String(entityId) } }],
+    FileName: fileName,
+    ContentType: contentType,
+  };
+  if (options.note) metadata.Note = options.note;
+
+  // QBO's upload endpoint wants a multipart body whose part names carry a
+  // matching NN suffix: file_metadata_01 pairs with file_content_01.
+  const form = new FormData();
+  form.append(
+    'file_metadata_01',
+    new Blob([JSON.stringify(metadata)], { type: 'application/json' }),
+    'metadata.json'
+  );
+  form.append(
+    'file_content_01',
+    new Blob([fs.readFileSync(abs)], { type: contentType }),
+    fileName
+  );
+
+  const url = `${API_BASE}/v3/company/${tokens.realm_id}/upload`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${tokens.access_token}`,
+      'Accept': 'application/json',
+    },
+    body: form,
+  });
+
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Upload failed (${res.status}): ${text}`);
+  }
+
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`Upload returned non-JSON response: ${text}`);
+  }
+
+  // A 200 can still carry a per-file Fault, so check the entry itself.
+  const entry = (data.AttachableResponse || [])[0] || {};
+  if (entry.Fault) {
+    const detail = (entry.Fault.Error || []).map(e => `${e.Message}: ${e.Detail}`).join('; ');
+    throw new Error(`Upload rejected by QBO: ${detail || JSON.stringify(entry.Fault)}`);
+  }
+
+  const a = entry.Attachable;
+  if (!a) {
+    throw new Error(`Upload returned no Attachable: ${text}`);
+  }
+
+  console.log(`\nAttached to ${entity} ${entityId}:`);
+  console.log(`  Attachable Id: ${a.Id}`);
+  console.log(`  File:          ${a.FileName} (${contentType}, ${(size / 1024).toFixed(0)} KB)`);
+  if (a.Note) console.log(`  Note:          ${a.Note}`);
+  console.log('');
+}
+
+async function attachments(tokens, entityAlias, entityId) {
+  const entity = resolveAttachEntity(entityAlias);
+
+  if (!entityId) {
+    console.error('Missing entity id. Usage: attachments <entity> <id>');
+    process.exit(1);
+  }
+
+  // Attachable has no server-side filter on AttachableRef, so page through
+  // and match locally.
+  const wanted = String(entityId);
+  const found = [];
+  const PAGE = 1000;
+  for (let start = 1; ; start += PAGE) {
+    const sql = `select * from Attachable startPosition ${start} maxResults ${PAGE}`;
+    const url = `${API_BASE}/v3/company/${tokens.realm_id}/query?query=${encodeURIComponent(sql)}`;
+    const res = await fetch(url, {
+      headers: { 'Authorization': `Bearer ${tokens.access_token}`, 'Accept': 'application/json' },
+    });
+    if (!res.ok) throw new Error(`Query failed (${res.status}): ${await res.text()}`);
+    const batch = (await res.json()).QueryResponse.Attachable || [];
+    for (const a of batch) {
+      const hit = (a.AttachableRef || []).some(
+        r => r.EntityRef && r.EntityRef.type === entity && String(r.EntityRef.value) === wanted
+      );
+      if (hit) found.push(a);
+    }
+    if (batch.length < PAGE) break;
+  }
+
+  if (!found.length) {
+    console.log(`\nNo attachments on ${entity} ${entityId}.\n`);
+    return;
+  }
+
+  console.log(`\n${found.length} attachment(s) on ${entity} ${entityId}:\n`);
+  for (const a of found) {
+    console.log(`  [${a.Id}] ${a.FileName || '(no name)'}${a.Size ? `  (${(a.Size / 1024).toFixed(0)} KB)` : ''}`);
+    if (a.Note) console.log(`        note: ${a.Note}`);
+  }
+  console.log('');
+}
+
 // --- CLI ---
 
 async function main() {
@@ -231,6 +426,17 @@ Commands:
   query "<SQL>"        Run a raw QBO query
                        Example: node qbo.js query "SELECT * FROM Invoice WHERE Balance > '0'"
 
+  attach <entity> <id> <file>
+                       Attach a local file to a QBO transaction or entity
+                       Entities: je/journalentry, invoice, bill, purchase, payment,
+                                 deposit, transfer, estimate, creditmemo, vendorcredit,
+                                 salesreceipt, billpayment, customer, vendor, employee,
+                                 account, item
+                       Options: --note "text"  --content-type <mime>
+
+  attachments <entity> <id>
+                       List files already attached to an entity
+
   auth-status          Show token age and refresh-token expiry estimate
 
   doctor               Run health checks: tokens present, refresh round-trip, live API call
@@ -242,6 +448,8 @@ Examples:
   node qbo.js transactions invoice
   node qbo.js customers
   node qbo.js query "SELECT * FROM Account WHERE AccountType = 'Expense'"
+  node qbo.js attach je 1162 ./statement.pdf --note "Rieger owner statement 7/11-8/10"
+  node qbo.js attachments je 1162
 `);
     return;
   }
@@ -286,6 +494,12 @@ Examples:
       break;
     case 'query':
       await query(tokens, args[1]);
+      break;
+    case 'attach':
+      await attach(tokens, args[1], args[2], args[3], options);
+      break;
+    case 'attachments':
+      await attachments(tokens, args[1], args[2]);
       break;
     default:
       console.error(`Unknown command: ${command}. Run "node qbo.js help" for usage.`);
